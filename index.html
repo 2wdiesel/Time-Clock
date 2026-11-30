@@ -1045,14 +1045,16 @@ function inviteText(e) {
 function crewHTML() {
   const list = S.crew.map((e) => `
     <div class="crew">
-      <div class="row"><div class="grow"><b>${esc(e.name)}</b> ${e.active ? '' : '<span class="pill off">inactive</span>'}
-        <div class="contact">${e.email ? '✉️ ' + esc(e.email) : ''}</div>
+      <div class="row"><div class="grow"><b>${esc(e.name)}</b> ${e.office ? `<span class="pill ${e.office_owner ? 'ok' : 'on'}">${e.office_owner ? 'Owner' : 'Manager'}</span>${e.office_active === false ? ' <span class="pill off">login off</span>' : ''}` : ''} ${e.active ? '' : '<span class="pill off">inactive</span>'}
+        <div class="contact">${e.email ? '✉️ ' + esc(e.email) : ''}${e.office ? `${e.email ? ' · ' : ''}<span class="small muted">office login: <span class="code">${esc(e.office)}</span></span>` : ''}</div>
         <div class="small muted">Code <span class="code">${esc(e.token)}</span> · ${e.push ? '🔔 reminders on' : '🔕 reminders off'}</div></div></div>
       <div class="btns">
         ${e.active ? `<button class="btn sm blue" data-invite="${e.id}">Send invite</button>` : ''}
         <button class="btn sm ghost" data-edit="${e.id}">Edit</button>
         <button class="btn sm ghost" data-newlink="${e.id}">New link</button>
         <button class="btn sm ghost" data-toggle="${e.id}">${e.active ? 'Deactivate' : 'Reactivate'}</button>
+        ${S.me.is_owner && e.active && !e.office ? `<button class="btn sm ghost" data-mkmgr="${e.id}">Make manager</button>` : ''}
+        ${S.me.is_owner && e.office && !e.office_owner && e.office_id !== S.me.id ? `<button class="btn sm ghost" data-rmmgr="${e.id}">Remove manager</button>` : ''}
       </div>
     </div>`).join('');
   return `
@@ -1179,6 +1181,13 @@ function wireCrew() {
     try { const tok = await adminCall('admin_new_link', { p_id: e.id }); toast('New link made'); await loadAdmin(); openInvite(Object.assign({}, e, { token: tok })); }
     catch (err) { if (err.message !== '_silent') toast(err.message, true); }
   });
+  app.querySelectorAll('[data-mkmgr]').forEach((b) => b.onclick = () => openMakeManager(find(b.dataset.mkmgr)));
+  app.querySelectorAll('[data-rmmgr]').forEach((b) => b.onclick = async () => {
+    const e = find(b.dataset.rmmgr);
+    if (!confirm(`Remove ${e.name} as a manager? They can't sign in to the office page anymore. Their time clock and hours stay the same.`)) return;
+    try { await adminCall('admin_delete_login', { p_id: e.office_id, p_move_clock_to: null }); toast(`${e.name} is no longer a manager`); S.logins = null; loadAdmin(); }
+    catch (err) { if (err.message !== '_silent') toast(err.message, true); }
+  });
   app.querySelectorAll('[data-toggle]').forEach((b) => b.onclick = async () => {
     const e = find(b.dataset.toggle);
     if (e.active && !confirm(`Deactivate ${e.name}? Their link stops working. Their past hours are kept.`)) return;
@@ -1187,6 +1196,53 @@ function wireCrew() {
       S.shops = null; loadAdmin();
     } catch (err) { if (err.message !== '_silent') toast(err.message, true); }
   });
+}
+
+function genPassword() {
+  const w = ['Torque', 'Piston', 'Diesel', 'Gasket', 'Wrench', 'Turbo', 'Axle', 'Clutch', 'Spark', 'Valve', 'Hydro', 'Canyon'];
+  const r = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+  return `${w[r(w.length)]}-${w[r(w.length)]}-${1000 + r(9000)}`;
+}
+
+function openMakeManager(e) {
+  const base = e.name.trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'manager';
+  openSheet(`
+    <div class="sheethead"><div><h2>Make ${esc(e.name.split(' ')[0])} a manager</h2><div class="small muted code">${esc(shopName(e.shop_id))}</div></div><button class="x" id="sx">✕</button></div>
+    <p class="small muted" style="margin:0 0 12px">Managers sign in to the office page to see hours and crew, fix time cards, and send invites. They can't see Payroll or change Settings. ${esc(e.name.split(' ')[0])} keeps the same time clock and hours.</p>
+    <label class="lbl">Username</label>
+    <input id="mmu" class="field" value="${esc(base)}" autocapitalize="off" autocorrect="off" autocomplete="off"><div style="height:10px"></div>
+    <label class="lbl">Starting password</label>
+    <input id="mmp" class="field code" value="${esc(genPassword())}" autocomplete="off" autocapitalize="off" autocorrect="off">
+    <div class="small muted" style="margin:4px 2px 0">They can change it after signing in (Settings → Change my password).</div>
+    <div style="height:14px"></div>
+    <button class="btn green block" id="mmgo">Make manager</button>`);
+  const sh = document.getElementById('sheet');
+  sh.querySelector('#sx').onclick = closeSheet;
+  sh.querySelector('#mmgo').onclick = async () => {
+    const u = sh.querySelector('#mmu').value.trim().toLowerCase(), pw = sh.querySelector('#mmp').value;
+    const btn = sh.querySelector('#mmgo'); btn.disabled = true;
+    try {
+      const r = await adminCall('admin_make_manager', { p_employee: e.id, p_username: u, p_password: pw });
+      S.logins = null; await loadAdmin();
+      const e2 = Object.assign({}, e, { office: r.username, office_id: r.id, office_owner: false });
+      openSheet(`
+        <div class="sheethead"><h2>${esc(e.name.split(' ')[0])} is a manager ✓</h2><button class="x" id="sx">✕</button></div>
+        <div class="card" style="margin:0 0 12px;background:rgba(255,255,255,.03)">
+          <div class="small muted">Username</div><div class="code" style="font-size:18px;margin-bottom:8px">${esc(r.username)}</div>
+          <div class="small muted">Starting password</div><div class="code" style="font-size:18px">${esc(pw)}</div>
+        </div>
+        <p class="small muted" style="margin:0 0 12px">Give them the password yourself, by text or in person. It isn't put in the email.</p>
+        <button class="btn block" id="mmcopy">Copy username &amp; password</button><div style="height:8px"></div>
+        <button class="btn blue block" id="mminv">Send invite email</button>`);
+      const s2 = document.getElementById('sheet');
+      s2.querySelector('#sx').onclick = closeSheet;
+      s2.querySelector('#mmcopy').onclick = async () => {
+        try { await navigator.clipboard.writeText(`Office login\nUsername: ${r.username}\nPassword: ${pw}\n${officeLink()}`); toast('Copied ✓'); }
+        catch { toast("Couldn't copy. Write it down instead.", true); }
+      };
+      s2.querySelector('#mminv').onclick = () => openInvite(e2);
+    } catch (err) { btn.disabled = false; if (err.message !== '_silent') toast(err.message, true); }
+  };
 }
 
 // ---------- settings (shops, my password; owner manages office logins) ----------
