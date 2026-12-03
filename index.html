@@ -852,8 +852,7 @@ function payCalc(id, over) {
   const pending = adjs.filter((a) => a.status === 'pending').length;
   const cardH = Number(hrs(w.total)), h = Math.max(0, cents(cardH + hAdj)), rate = Number(set.rate) || 0;
   let reg = 0, ot = 0, base = 0, otPay = 0;
-  if (set.pay_type === 'hourly') { reg = Math.min(h, 40); ot = Math.max(0, cents(h - 40)); base = cents(reg * rate); otPay = cents(ot * rate * 1.5); }
-  else if (set.pay_type === 'c_hourly') { reg = h; base = cents(h * rate); }
+  if (set.pay_type === 'hourly' || set.pay_type === 'c_hourly') { reg = Math.min(h, 40); ot = Math.max(0, cents(h - 40)); base = cents(reg * rate); otPay = cents(ot * rate * 1.5); }
   else { reg = h; base = cents(rate); }
   const comm = set.commission_type === 'percent' ? cents((Number(wk.sales) || 0) * (Number(set.commission_pct) || 0) / 100)
     : set.commission_type === 'flat' ? cents(wk.commission_amt) : 0;
@@ -948,18 +947,17 @@ function openPayDetail(id) {
   const draw = () => {
     const v = read(), c = payCalc(id, v), t = v.set.pay_type;
     $('#ratelbl').textContent = RATE_LABEL[t];
-    $('#ratehint').textContent = t === 'salary' && v.set.rate ? `= ${money(v.set.rate * 52)} a year` : t === 'hourly' ? 'Overtime pays 1.5× after 40 hours.' : /^c_/.test(t) ? '1099: no overtime, no taxes withheld.' : '';
+    $('#ratehint').textContent = t === 'salary' && v.set.rate ? `= ${money(v.set.rate * 52)} a year` : t === 'hourly' ? 'Overtime pays 1.5× after 40 hours.' : t === 'c_hourly' ? '1099: overtime pays 1.5× after 40 hours. No taxes withheld.' : t === 'c_flat' ? '1099: flat amount, no taxes withheld.' : '';
     $('#pctwrap').style.display = v.set.commission_type === 'percent' ? '' : 'none';
     $('#saleswrap').style.display = v.set.commission_type === 'percent' ? '' : 'none';
     $('#cflatwrap').style.display = v.set.commission_type === 'flat' ? '' : 'none';
     const line = (l, r) => `<div class="row" style="justify-content:space-between"><span class="small muted">${l}</span><span class="code">${r}</span></div>`;
     let lines = '';
     if (c.hAdj) lines += line(`Hours: ${c.cardH.toFixed(2)} on time cards ${c.hAdj > 0 ? '+' : '−'} ${Math.abs(c.hAdj).toFixed(2)} approved`, `${c.h.toFixed(2)} h`);
-    if (t === 'hourly') {
+    if (t === 'hourly' || t === 'c_hourly') {
       lines += line(`Regular ${c.reg.toFixed(2)} h × ${money(v.set.rate)}`, money(c.base));
       lines += line(`Overtime ${c.ot.toFixed(2)} h × ${money(cents(v.set.rate * 1.5))}`, money(c.otPay));
-    } else if (t === 'c_hourly') lines += line(`${c.h.toFixed(2)} h × ${money(v.set.rate)}`, money(c.base));
-    else lines += line(`${t === 'salary' ? 'Salary' : 'Flat amount'} (${c.h.toFixed(2)} h worked)`, money(c.base));
+    } else lines += line(`${t === 'salary' ? 'Salary' : 'Flat amount'} (${c.h.toFixed(2)} h worked)`, money(c.base));
     if (v.set.commission_type === 'percent') lines += line(`Commission ${v.set.commission_pct}% of ${money(v.wk.sales)}`, money(c.comm));
     if (v.set.commission_type === 'flat') lines += line('Commission', money(c.comm));
     if (c.other) lines += line('Bonus / other', money(c.other));
