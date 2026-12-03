@@ -118,6 +118,7 @@
   .emp b { font: 600 17px var(--head); text-transform: uppercase; letter-spacing: .2px; }
   .emp .hrs { font: 700 20px var(--head); text-align: right; }
   .emp .hrs small { display: block; font: 700 10px var(--mono); color: var(--accent); }
+  .otp { font: 700 12px var(--mono); color: var(--accent); white-space: nowrap; letter-spacing: 0; }
 
   .field { display: block; width: 100%; background: var(--bg); border: 1px solid var(--line2); color: var(--text);
     border-radius: var(--r); padding: 13px 14px; font-size: 17px; }
@@ -387,8 +388,7 @@ function renderEmp() {
         <div class="wtitle"><b>${weekLabel(ws, d.today)}</b><span class="small muted">${fmtShort(ws)} – ${fmtShort(addDays(ws, 6))}</span></div>
         <button class="arrow" id="next" ${ws >= weekStartOf(d.today) ? 'disabled' : ''}>›</button>
       </div>
-      <div class="total"><span class="num">${hrs(total)}</span><span class="unit">hrs</span>
-        ${ot ? `<div class="small" style="color:var(--amber)">includes ${hrs(ot)} overtime</div>` : ''}</div>
+      <div class="total"><span class="num">${hrs(total)}</span><span class="unit">hrs${ot ? ` <span class="otp">(${hrs(ot)} OT)</span>` : ''}</span></div>
       ${days}
       ${submit}
     </div>
@@ -747,7 +747,7 @@ function hoursHTML() {
       : pastOrCurrent ? '<span class="pill no">Not submitted</span>' : '';
     return `<button class="emp" data-emp="${e.id}">
       <div class="grow"><b>${esc(e.name)}</b>${e.active ? '' : ' <span class="pill off">inactive</span>'}<div style="margin-top:4px">${pill}</div></div>
-      <div class="hrs">${hrs(w.total)}${w.ot ? `<small>${hrs(w.ot)} OT</small>` : ''}</div><div class="muted">›</div></button>`;
+      <div class="hrs">${hrs(w.total)}${w.ot ? ` <span class="otp">(${hrs(w.ot)} OT)</span>` : ''}</div><div class="muted">›</div></button>`;
   }).join('');
   const all = sumMins(d.punches);
   const subCount = d.employees.filter((e) => d.submissions[e.id]).length;
@@ -788,7 +788,7 @@ function openEmpDetail(id) {
   }
   openSheet(`
     <div class="sheethead"><div><h2>${esc(e.name)}</h2><div class="small muted code">${esc(shopName(S.shop))} · ${fmtShort(ws)} – ${fmtShort(addDays(ws, 6))}</div></div><button class="x" id="sx">✕</button></div>
-    <div class="total"><span class="num">${hrs(w.total)}</span><span class="unit">hrs</span>
+    <div class="total"><span class="num">${hrs(w.total)}</span><span class="unit">hrs${w.ot ? ` <span class="otp">(${hrs(w.ot)} OT)</span>` : ''}</span>
       <div class="small muted">${hrs(Math.min(w.total, 2400))} regular · <span style="color:${w.ot ? 'var(--accent)' : 'inherit'}">${hrs(w.ot)} overtime</span></div></div>
     ${days}
     <div style="height:12px"></div>
