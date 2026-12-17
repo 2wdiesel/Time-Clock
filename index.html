@@ -159,6 +159,23 @@
   .opt .ic { font-size: 22px; width: 30px; text-align: center; }
   .opt b { display: block; font: 600 16px var(--head); text-transform: uppercase; }
   .opt:disabled { opacity: .45; }
+  /* Time off */
+  input[type=date].field { color-scheme: dark; min-height: 50px; }
+  .chip.toff { background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.45); color: #fcd34d; }
+  .pill.toff { background: rgba(245,158,11,.14); color: #fcd34d; }
+  .toi { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line); }
+  .toi:first-child { border-top: 0; }
+  .toi b { font: 600 16px var(--head); text-transform: uppercase; letter-spacing: .2px; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+  .cal .wd { font: 700 10px var(--mono); color: var(--muted); text-align: center; letter-spacing: 1px; padding: 4px 0; }
+  .cal .cd { min-height: 58px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 3px; text-align: left;
+    display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+  .cal .cd .n { font: 700 11px var(--mono); color: var(--muted); }
+  .cal .cd.today { border-color: var(--accent); }
+  .cal .cd.today .n { color: var(--accent); }
+  .cal .cd.has { background: rgba(245,158,11,.07); }
+  .cal .cd .cn { font: 600 10px/1.2 var(--body); color: #fcd34d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tabs button { padding: 10px 4px; font-size: 13px; }
 .linkbtn{background:none;border:0;color:var(--accent,#f4621f);font:inherit;font-size:14px;text-decoration:underline;margin-top:10px;cursor:pointer;padding:6px}
 </style>
 </head>
@@ -190,6 +207,11 @@ const hrs = (m) => (m / 60).toFixed(2);
 const hm = (m) => { const t = Math.round(m); return `${Math.floor(t / 60)}h ${pad(t % 60)}m`; };
 const sumMins = (list) => list.reduce((a, p) => a + minsOf(p), 0);
 const todayStr = () => ymd(new Date());
+const addMonths = (s, n) => { const d = parseYmd(s); d.setDate(1); d.setMonth(d.getMonth() + n); return ymd(d); };
+const TO_KIND = { off: 'Day off', vacation: 'Vacation', sick: 'Sick', callin: 'Call-in' };
+const toRange = (t) => t.start_date === t.end_date ? fmtLong(t.start_date) : `${fmtShort(t.start_date)} – ${fmtShort(t.end_date)}`;
+const toDays = (t) => Math.round((parseYmd(t.end_date) - parseYmd(t.start_date)) / 864e5) + 1;
+const offOn = (items, date) => (items || []).filter((t) => t.start_date <= date && t.end_date >= date);
 const ls = {
   get: (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
@@ -290,8 +312,11 @@ function codeScreen(msg) {
 
 async function loadEmp(ws) {
   try {
-    S.data = await rpc('emp_week', { p_token: S.token, p_week_start: ws || S.ws || todayStr() });
-    S.ws = S.data.week_start;
+    const [wk, off] = await Promise.all([
+      rpc('emp_week', { p_token: S.token, p_week_start: ws || S.ws || todayStr() }),
+      rpc('emp_time_off', { p_token: S.token }).catch(() => null),
+    ]);
+    S.data = wk; S.off = off; S.ws = S.data.week_start;
     renderEmp();
     refreshPushSilently();
   } catch (e) {
@@ -355,9 +380,10 @@ function renderEmp() {
     const list = punches.filter((p) => p.work_date === date);
     const chips = list.map((p) => `<span class="chip ${p.clock_out ? '' : 'open'}">${fmtTime(p.clock_in)}–${p.clock_out ? fmtTime(p.clock_out) : 'now'}</span>`).join('');
     const m = sumMins(list);
+    const offc = (S.off && S.off.enabled ? offOn(S.off.items, date) : []).map((t) => `<span class="chip toff">🗓 ${esc(TO_KIND[t.kind] || 'Off')}</span>`).join('');
     days += `<button class="day ${date === d.today ? 'today' : ''} ${canEdit(date) ? '' : 'locked'}" data-day="${date}">
       <div class="dname">${fmtDay(date)}<span>${fmtShort(date)}</span></div>
-      <div class="chips">${chips || (canEdit(date) && date <= d.today ? '<span>Tap to add</span>' : '')}</div>
+      <div class="chips">${offc}${chips || (!offc && canEdit(date) && date <= d.today ? '<span>Tap to add</span>' : '')}</div>
       <div class="dt">${m ? hrs(m) : ''}</div><div class="chev">›</div></button>`;
   }
 
@@ -382,6 +408,7 @@ function renderEmp() {
            <div class="status muted">You're off the clock</div>
            <button class="linkbtn" id="latebtn">Forgot to clock in? Start from an earlier time</button>`}
     </div>
+    ${empOffHTML()}
     <div class="card">
       <div class="weekhead">
         <button class="arrow" id="prev">‹</button>
@@ -421,6 +448,58 @@ function renderEmp() {
   const ib = document.getElementById('installbtn');
   if (ib) ib.onclick = async () => { const ev = installEvt; installEvt = null; ev.prompt(); try { await ev.userChoice; } catch (_) {} renderEmp(); };
   const sb = document.getElementById('submitbtn'); if (sb) sb.onclick = submitWeek;
+  const ob = document.getElementById('offbtn'); if (ob) ob.onclick = openEmpTimeOff;
+}
+
+// ---------- Time off (employee) ----------
+function empOffHTML() {
+  const o = S.off; if (!o || !o.enabled) return '';
+  const up = o.items.filter((t) => t.end_date >= o.today);
+  return `<div class="card">
+    <div class="row"><label class="lbl grow" style="margin:0">Time off</label><button class="btn sm blue" id="offbtn">🗓 Time off</button></div>
+    ${up.length ? `<div style="margin-top:8px">${up.slice(0, 4).map((t) => `<div class="toi"><span class="pill toff">${esc(TO_KIND[t.kind] || 'Off')}</span><span class="grow small code">${esc(toRange(t))}</span></div>`).join('')}
+      ${up.length > 4 ? `<p class="small muted" style="margin:6px 0 0">+ ${up.length - 4} more</p>` : ''}</div>`
+      : '<p class="small muted" style="margin:8px 0 0">No days off coming up. Tap Time off to add one.</p>'}
+  </div>`;
+}
+
+function openEmpTimeOff() {
+  const o = S.off, today = o.today;
+  const up = o.items.filter((t) => t.end_date >= today);
+  openSheet(`
+    <div class="sheethead"><h2>Time off</h2><button class="x" id="sx">✕</button></div>
+    ${up.length ? `<div style="margin-bottom:14px">${up.map((t) => `<div class="toi">
+        <div class="grow"><span class="pill toff">${esc(TO_KIND[t.kind] || 'Off')}</span>
+          <div class="small code" style="margin-top:4px">${esc(toRange(t))}${toDays(t) > 1 ? ` · ${toDays(t)} days` : ''}</div>
+          ${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ''}${t.added_by ? `<div class="small muted">Added by ${esc(t.added_by)}</div>` : ''}</div>
+        ${!t.added_by && t.start_date >= today ? `<button class="btn sm ghost" data-offrm="${t.id}">Remove</button>` : ''}</div>`).join('')}</div>` : ''}
+    <label class="lbl">Add days off</label>
+    <div class="row"><div class="grow"><label class="small muted">First day</label><input id="ofrom" class="field" type="date" min="${today}" value="${today}"></div>
+      <div class="grow"><label class="small muted">Last day</label><input id="oto" class="field" type="date" min="${today}" value="${today}"></div></div>
+    <div style="height:10px"></div>
+    <select id="okind" class="field"><option value="off">Day off</option><option value="vacation">Vacation</option><option value="sick">Sick</option></select>
+    <div style="height:10px"></div>
+    <input id="onote" class="field" maxlength="200" placeholder="Note for the office (optional)">
+    <div style="height:12px"></div>
+    <button class="btn green block" id="ogo">Add time off</button>
+    <p class="small muted center" style="margin:8px 0 0">No approval needed. The office sees it on their calendar.</p>`);
+  document.getElementById('sx').onclick = closeSheet;
+  const f = document.getElementById('ofrom'), t = document.getElementById('oto');
+  f.onchange = () => { t.min = f.value; if (!t.value || t.value < f.value) t.value = f.value; };
+  document.getElementById('ogo').onclick = async (ev) => {
+    if (!f.value) return toast('Pick a first day', true);
+    ev.target.disabled = true;
+    try {
+      await rpc('emp_add_time_off', { p_token: S.token, p_start: f.value, p_end: t.value || f.value,
+        p_kind: document.getElementById('okind').value, p_note: document.getElementById('onote').value });
+      toast('Time off added ✓'); closeSheet(); loadEmp();
+    } catch (e) { toast(e.message, true); ev.target.disabled = false; }
+  };
+  document.querySelectorAll('[data-offrm]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Remove this time off?')) return;
+    try { await rpc('emp_remove_time_off', { p_token: S.token, p_id: b.dataset.offrm }); toast('Removed'); closeSheet(); loadEmp(); }
+    catch (e) { toast(e.message, true); }
+  });
 }
 
 async function clockToggle() {
@@ -695,7 +774,19 @@ async function loadAdmin(ws) {
     if (!S.me) S.me = await adminCall('admin_me', {});
     if (!S.shops) S.shops = await adminCall('admin_shops', {});
     if (!S.shops.some((x) => x.id === S.shop)) { S.shop = S.shops[0] ? S.shops[0].id : null; if (S.shop) ls.set('tc_shop', S.shop); }
+    if (!S.flags) { try { S.flags = await adminCall('admin_flags', {}); } catch (e) { if (e.message === '_silent') throw e; S.flags = {}; } }
+    if (S.tab === 'timeoff' && !S.flags.time_off) S.tab = 'hours';
     if (S.tab === 'crew') { S.crew = await adminCall('admin_employees', { p_shop: S.shop }); }
+    else if (S.tab === 'timeoff') {
+      const today = todayStr();
+      if (!S.calMonth) S.calMonth = today.slice(0, 8) + '01';
+      const mEnd = addDays(addMonths(S.calMonth, 1), -1), soon = addDays(today, 60);
+      const [crew, toff] = await Promise.all([
+        adminCall('admin_employees', { p_shop: S.shop }),
+        adminCall('admin_time_off', { p_from: S.calMonth < today ? S.calMonth : today, p_to: mEnd > soon ? mEnd : soon, p_shop: S.shop }),
+      ]);
+      S.crew = crew; S.toff = toff;
+    }
     else if (S.tab === 'settings') {
       S.me = await adminCall('admin_me', {});
       S.logins = S.me.is_owner ? await adminCall('admin_logins', {}) : [];
@@ -720,21 +811,117 @@ function empWeek(id) {
 
 function renderAdmin() {
   const t = (k, l) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`;
-  const tabs = `<div class="tabs">${t('hours', 'Hours')}${S.me.is_owner ? t('payroll', 'Payroll') : ''}${t('crew', 'Crew')}${t('settings', 'Settings')}</div>`;
+  const tabs = `<div class="tabs">${t('hours', 'Hours')}${S.me.is_owner ? t('payroll', 'Payroll') : ''}${t('crew', 'Crew')}${S.flags && S.flags.time_off ? t('timeoff', 'Time off') : ''}${t('settings', 'Settings')}</div>`;
   const shopbar = (S.tab !== 'settings' && S.shops && S.shops.length > 1)
     ? `<div class="shopbar">${S.shops.map((x) => `<button data-shop="${x.id}" class="${x.id === S.shop ? 'on' : ''}">${esc(x.name)}</button>`).join('')}</div>` : '';
   const role = S.me.is_owner ? 'Owner' : 'Manager';
   const head = headHTML(S.me.name && S.me.name.toLowerCase() !== role.toLowerCase() ? `${role} · ${S.me.name}` : role,
     S.tab === 'settings' ? 'Office <span class="acc">Settings</span>' : `<span class="acc">${esc(shopName(S.shop) || C.SHOP_NAME)}</span>`,
     '<button class="btn sm ghost" id="logout">Sign out</button>', S.tab === 'settings' ? LOGO : logoFor(shopName(S.shop)));
-  app.innerHTML = head + shopbar + tabs + (S.tab === 'crew' ? crewHTML() : S.tab === 'settings' ? settingsHTML() : S.tab === 'payroll' ? payrollHTML() : hoursHTML());
+  app.innerHTML = head + shopbar + tabs + (S.tab === 'crew' ? crewHTML() : S.tab === 'timeoff' ? timeOffHTML() : S.tab === 'settings' ? settingsHTML() : S.tab === 'payroll' ? payrollHTML() : hoursHTML());
   app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; loadAdmin(); });
   app.querySelectorAll('[data-shop]').forEach((b) => b.onclick = () => { S.shop = b.dataset.shop; ls.set('tc_shop', S.shop); loadAdmin(); });
   document.getElementById('logout').onclick = async () => {
     try { await rpc('admin_logout', { p_tok: S.adminTok }); } catch (_) {}
-    ls.del('tc_admin'); S.adminTok = null; S.me = null; S.shops = null; adminLogin();
+    ls.del('tc_admin'); S.adminTok = null; S.me = null; S.shops = null; S.flags = null; adminLogin();
   };
-  S.tab === 'crew' ? wireCrew() : S.tab === 'settings' ? wireSettings() : S.tab === 'payroll' ? wirePayroll() : wireHours();
+  S.tab === 'crew' ? wireCrew() : S.tab === 'timeoff' ? wireTimeOff() : S.tab === 'settings' ? wireSettings() : S.tab === 'payroll' ? wirePayroll() : wireHours();
+}
+
+// ---------- Time off (office) ----------
+function toItemHTML(t, showName) {
+  return `<div class="toi"><div class="grow">${showName ? `<b>${esc(t.name)}</b> ` : ''}<span class="pill toff">${esc(TO_KIND[t.kind] || 'Off')}</span>
+    <div class="small muted code" style="margin-top:3px">${esc(toRange(t))}${toDays(t) > 1 ? ` · ${toDays(t)} days` : ''}</div>
+    ${t.note ? `<div class="small">${esc(t.note)}</div>` : ''}<div class="small muted">${t.added_by ? 'Added by ' + esc(t.added_by) : 'Added by employee'}</div></div>
+    <button class="btn sm ghost" data-torm="${t.id}">Remove</button></div>`;
+}
+
+function timeOffHTML() {
+  const o = S.toff, today = o.today, items = o.items;
+  const offToday = offOn(items, today);
+  const coming = items.filter((t) => t.start_date > today && t.start_date <= addDays(today, 30));
+  const first = S.calMonth, lead = (parseYmd(first).getDay() + 6) % 7;
+  const nDays = Math.round((parseYmd(addMonths(first, 1)) - parseYmd(first)) / 864e5);
+  let cells = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((w) => `<div class="wd">${w}</div>`).join('');
+  for (let i = 0; i < lead; i++) cells += '<div></div>';
+  for (let i = 0; i < nDays; i++) {
+    const date = addDays(first, i), list = offOn(items, date);
+    cells += `<button class="cd ${date === today ? 'today' : ''} ${list.length ? 'has' : ''}" data-cday="${date}"><span class="n">${i + 1}</span>
+      ${list.slice(0, 2).map((t) => `<span class="cn">${esc(t.name.split(' ')[0])}</span>`).join('')}${list.length > 2 ? `<span class="cn">+${list.length - 2}</span>` : ''}</button>`;
+  }
+  const monthName = parseYmd(first).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  return `
+    <div class="card"><label class="lbl">Off today · ${esc(fmtLong(today))}</label>
+      ${offToday.length ? offToday.map((t) => toItemHTML(t, true)).join('') : '<p class="small muted" style="margin:0">Everyone is on today.</p>'}</div>
+    <button class="btn green block" id="toadd" style="margin-bottom:14px">＋ Add time off / call-in</button>
+    <div class="card"><label class="lbl">Coming up · next 30 days</label>
+      ${coming.length ? coming.map((t) => toItemHTML(t, true)).join('') : '<p class="small muted" style="margin:0">Nothing on the calendar.</p>'}</div>
+    <div class="card">
+      <div class="weekhead"><button class="arrow" id="cprev">‹</button>
+        <div class="wtitle"><b>${esc(monthName)}</b><span class="small muted">Tap a day to see who's off</span></div>
+        <button class="arrow" id="cnext">›</button></div>
+      <div class="cal">${cells}</div>
+    </div>`;
+}
+
+function openAddTimeOff(date) {
+  const today = S.toff.today; date = date || today;
+  const crew = (S.crew || []).filter((e) => e.active);
+  if (!crew.length) return toast('No active employees at this shop yet', true);
+  openSheet(`
+    <div class="sheethead"><div><h2>Add time off</h2><div class="small muted code">${esc(shopName(S.shop))}</div></div><button class="x" id="sx">✕</button></div>
+    <label class="lbl">Who</label>
+    <select id="aemp" class="field">${crew.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+    <div style="height:10px"></div>
+    <div class="row"><div class="grow"><label class="small muted">First day</label><input id="afrom" class="field" type="date" value="${date}"></div>
+      <div class="grow"><label class="small muted">Last day</label><input id="ato" class="field" type="date" min="${date}" value="${date}"></div></div>
+    <div style="height:10px"></div>
+    <select id="akind" class="field">${Object.entries(TO_KIND).map(([k, l]) => `<option value="${k}" ${k === (date === today ? 'callin' : 'off') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <div style="height:10px"></div>
+    <input id="anote" class="field" maxlength="200" placeholder="Note (optional)">
+    <div style="height:12px"></div>
+    <button class="btn green block" id="ago">Add</button>`);
+  document.getElementById('sx').onclick = closeSheet;
+  const f = document.getElementById('afrom'), t = document.getElementById('ato');
+  f.onchange = () => { t.min = f.value; if (!t.value || t.value < f.value) t.value = f.value; };
+  document.getElementById('ago').onclick = async (ev) => {
+    if (!f.value) return toast('Pick a first day', true);
+    ev.target.disabled = true;
+    try {
+      await adminCall('admin_add_time_off', { p_employee: document.getElementById('aemp').value, p_start: f.value, p_end: t.value || f.value,
+        p_kind: document.getElementById('akind').value, p_note: document.getElementById('anote').value });
+      toast('Time off added ✓'); closeSheet(); loadAdmin();
+    } catch (e) { if (e.message !== '_silent') toast(e.message, true); ev.target.disabled = false; }
+  };
+}
+
+function openOffDay(date) {
+  const list = offOn(S.toff.items, date);
+  openSheet(`
+    <div class="sheethead"><h2>${esc(fmtLong(date))}</h2><button class="x" id="sx">✕</button></div>
+    ${list.length ? list.map((t) => toItemHTML(t, true)).join('') : '<p class="muted">Nobody is off this day.</p>'}
+    <div style="height:12px"></div>
+    <button class="btn green block" id="dayadd">＋ Add time off on this day</button>`);
+  document.getElementById('sx').onclick = closeSheet;
+  document.getElementById('dayadd').onclick = () => openAddTimeOff(date);
+  wireToRemove(document.getElementById('sheet'));
+}
+
+function wireToRemove(root) {
+  root.querySelectorAll('[data-torm]').forEach((b) => b.onclick = async () => {
+    const t = S.toff.items.find((x) => x.id === b.dataset.torm);
+    if (!confirm(`Remove ${t ? t.name + "'s " + (TO_KIND[t.kind] || 'time off').toLowerCase() + ' (' + toRange(t) + ')' : 'this time off'}?`)) return;
+    try { await adminCall('admin_remove_time_off', { p_id: b.dataset.torm }); toast('Removed'); closeSheet(); loadAdmin(); }
+    catch (e) { if (e.message !== '_silent') toast(e.message, true); }
+  });
+}
+
+function wireTimeOff() {
+  document.getElementById('cprev').onclick = () => { S.calMonth = addMonths(S.calMonth, -1); loadAdmin(); };
+  document.getElementById('cnext').onclick = () => { S.calMonth = addMonths(S.calMonth, 1); loadAdmin(); };
+  document.getElementById('toadd').onclick = () => openAddTimeOff();
+  app.querySelectorAll('[data-cday]').forEach((b) => b.onclick = () => openOffDay(b.dataset.cday));
+  wireToRemove(app);
 }
 
 function hoursHTML() {
@@ -1301,6 +1488,13 @@ function settingsHTML() {
       <p class="small muted" style="margin:0 0 6px">Everyone who can see hours and edit time cards, at every shop. Turning a login off signs that person out everywhere.</p>
       ${logins}
     </div>
+    ${S.flags && 'time_off' in S.flags ? `<div class="card">
+      <label class="lbl">Time off</label>
+      <p class="small muted" style="margin:0 0 8px">${S.flags.time_off
+        ? 'On. Employees see a 🗓 Time off button and the office has a Time off tab.'
+        : 'Off. Employees don\'t see the Time off button and the Time off tab is hidden. Saved days off are kept.'}</p>
+      <button class="btn sm ${S.flags.time_off ? 'red' : 'green'}" id="toflag">${S.flags.time_off ? 'Turn time off feature off' : 'Turn time off feature on'}</button>
+    </div>` : ''}
     <div class="card">
       <label class="lbl">Forgotten clock-out alerts</label>
       <p class="small muted" style="margin:0 0 8px">Every night at 8 PM, anyone still clocked in gets a reminder on their phone, and this email gets a list of who's still on the clock. Leave it blank to stop the emails.</p>
@@ -1425,6 +1619,11 @@ function wireSettings() {
   const myclock = document.getElementById('myclock');
   if (myclock) myclock.onclick = async () => {
     try { await adminCall('admin_add_clock', { p_id: S.me.id, p_shop: S.shop }); S.me = null; toast('Time clock added ✓'); await loadAdmin(); }
+    catch (err) { if (err.message !== '_silent') toast(err.message, true); }
+  };
+  const tof = document.getElementById('toflag');
+  if (tof) tof.onclick = async () => {
+    try { await adminCall('admin_set_flag', { p_key: 'time_off', p_on: !S.flags.time_off }); S.flags = null; toast('Saved ✓'); await loadAdmin(); }
     catch (err) { if (err.message !== '_silent') toast(err.message, true); }
   };
   const alertTo = document.getElementById('alertto');
